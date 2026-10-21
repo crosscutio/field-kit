@@ -33,6 +33,7 @@ The Community Geocoder will write the coordinates it finds back to the ICR Locat
 - Which FHIR server is the production target: the hosted gateway or the planned Google Healthcare API store?
 - Is direct editing acceptable for now, or is Task-based approval required from the start?
 - Will ICR define the change-type code system and the tag system, or should we use the values in A6 and A7?
+- What actually triggers the FHIR server to push changes to the SDI? Right now match-bot pushes changes to the FHIR server, but they are not reflected in the SDI. The ICR repo has no scheduler or trigger; the SDI appears to change only when someone runs `tools/warehouse/refresh.sh --push` by hand.
 - Who runs the refresh after a push, and can it be scheduled or triggered?
 - Should auto matches need a minimum score before they can be pushed?
 - Should an overwrite only be offered when the point moves more than a set distance?
