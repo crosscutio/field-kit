@@ -789,13 +789,16 @@
     };
     const revert = c => { const last = P.pushed[c.id]; return last && last.action === 'push' ? `<span class="mono" style="cursor:pointer;text-decoration:underline" data-act="push-revert" data-id="${esc(c.id)}">Revert</span>` : ''; };
     const n = P.rows.filter(c => P.tick.has(c.id)).length;
+    const open = P.rows.filter(c => !c.blocked).length;
     const cnt = P.counts || { fill: 0, overwrite: 0, blocked: 0 };
     d.innerHTML = `<div class="sheet wide push"><div class="hd"><span>Push to ICR</span><button class="btn sm" data-act="push-close">Close</button></div>
       <div class="push-sum"><div class="note">${plural(cnt.fill, 'fill', 'fills')} · ${plural(cnt.overwrite, 'overwrite', 'overwrites')} · ${cnt.blocked} blocked${cnt.written ? ` · ${cnt.written} written` : ''}<br>Server <span style="color:var(--ink)">${esc(P.server)}</span></div>
         <div class="note" style="text-align:right">Each record is checked against its version on the server.<br>The SDI shows these after the next registry refresh.</div></div>
-      <div class="thd"><div></div><div>Community</div><div>Admin path</div><div>Source</div><div>ICR point now</div><div>New point</div><div>Moves</div><div>Status</div></div>
+      <div class="thd"><div>${open ? `<input type="checkbox" data-push-all="1" title="Tick or clear every record" ${n === open ? 'checked' : ''}>` : ''}</div><div>Community</div><div>Admin path</div><div>Source</div><div>ICR point now</div><div>New point</div><div>Moves</div><div>Status</div></div>
       <div class="list">${P.rows.map(c => `<div class="r ${c.blocked && !P.results[c.id] ? 'blocked' : ''}"><div>${c.blocked ? '' : `<input type="checkbox" data-push-id="${esc(c.id)}" ${P.tick.has(c.id) ? 'checked' : ''}>`}</div><div title="${esc(c.reason)}">${esc(c.name)}</div><div class="muted">${esc(c.path)}</div><div class="mono">${esc(SOURCE_LABELS[c.source] || c.source)}</div><div class="mono">${pt(c.cur_lat, c.cur_lon)}</div><div class="mono">${pt(c.lat, c.lon)}</div><div class="mono">${km(c.moved_m)}</div><div>${status(c)} ${revert(c)}</div></div>`).join('') || '<div class="cand-empty">Nothing to write</div>'}</div>
       <div class="push-ft"><div class="note">Fills start ticked. Overwrites start unticked: tick each one you want to replace.</div><button class="btn primary" data-act="push-go" ${n ? '' : 'disabled'}>Write ${plural(n, 'Location', 'Locations')} to the ICR</button></div></div>`;
+    const all = $('[data-push-all]', d);
+    if (all) all.indeterminate = n > 0 && n < open;   // some, not all, ticked
   }
   async function pushPreview() {
     const d = await api('/api/icr/push/preview', { json: {}, msg: 'Checking each record against the ICR' });
@@ -1336,7 +1339,10 @@
   });
   document.addEventListener('change', async e => {
     const t = e.target;
-    if (t.dataset.pushId) {
+    if (t.dataset.pushAll) {
+      S.push.tick = t.checked ? new Set(S.push.rows.filter(c => !c.blocked).map(c => c.id)) : new Set();
+      renderPush();
+    } else if (t.dataset.pushId) {
       if (t.checked) S.push.tick.add(t.dataset.pushId); else S.push.tick.delete(t.dataset.pushId);
       renderPush();
     } else if (t.dataset.field) {
