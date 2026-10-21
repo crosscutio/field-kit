@@ -695,20 +695,98 @@ class Project:
     # ---- review ----------------------------------------------------------
     def review_rows(self) -> List[Dict]:
         cfg = self.config()
-        df = export.write_geocoded(cfg, pins=self.pins())
+        # blanks, not NaN: the browser's JSON parser refuses NaN
+        df = export.write_geocoded(cfg, pins=self.pins()).fillna('')
         f = self.form()
         nc = f.get('target_name_column')
         hier = [h['column'] for h in f.get('target_hierarchy', []) if h.get('column')]
+        pushed = self.pushed()
         rows = []
         for _, r in df.iterrows():
+            last = pushed.get(str(r.get('point_id', '')))
             rows.append({
                 'id': r[ROW_ID], 'name': r.get(nc, ''),
                 'path': ' › '.join(str(r.get(c, '')) for c in hier),
                 'loc': r['linked_place_name'], 'lat': r['latitude'], 'lon': r['longitude'],
                 'score': r['score'], 'by': r['set_by'], 'match_type': r['match_type'],
                 'icr_lat': r.get('icr_latitude', ''), 'icr_lon': r.get('icr_longitude', ''),
+                'pushed': '' if not last else 'reverted' if last['action'] == 'revert' else 'v' + str(last['version']),
             })
         return rows
+
+    # ---- ICR write-back --------------------------------------------------
+    PUSH_SOURCES = {'manual · pin': 'pin', 'manual': 'manual', 'auto': 'auto'}
+
+    @property
+    def push_log_path(self): return self.sd / 'icr_push.jsonl'
+
+    @property
+    def push_plan_path(self): return self.sd / 'icr_push_plan.json'
+
+    def push_candidates(self) -> List[Dict]:
+        """Geocoded registry rows with a point to write: pins, manual links
+        and auto matches, each with the survey responses behind it."""
+        f = self.form()
+        if f.get('target_source') != 'icr' or not self.has_lookups():
+            return []
+        df = export.geocode_rows(self.config(), pins=self.pins()).fillna('')
+        evidence = {}
+        if f.get('ref_source') == 'icr-forms':
+            ref = _read_csv_str(self.ref_path)
+            for _, r in ref.iterrows():
+                ids = str(r.get('response_ids', '')).split() or [str(r.get('point_id', ''))[3:]]
+                evidence[str(r.get('point_id', ''))] = [i for i in ids if i]
+        nc = f.get('target_name_column') or 'name'
+        hier = [h['column'] for h in f.get('target_hierarchy', []) if h.get('column')]
+        pushed = self.pushed()
+        rows = []
+        for _, r in df.iterrows():
+            source = self.PUSH_SOURCES.get(r['set_by'])
+            if not source or r.get('latitude') == '' or r.get('longitude') == '' or not r.get('point_id'):
+                continue
+            place, score = r['linked_place_name'], r['score']
+            reason = ('Dropped pin on the map' if source == 'pin' else
+                      f"{'Manual link' if source == 'manual' else 'Auto match'} to \"{place}\" (score {score})")
+            rows.append({
+                'id': str(r['point_id']), 'row_id': str(r[ROW_ID]), 'name': str(r.get(nc, '')),
+                'path': ' › '.join(str(r.get(c, '')) for c in hier), 'source': source, 'reason': reason,
+                'evidence': [] if source == 'pin' else evidence.get(str(r['linked_place_id']), []),
+                'lat': r['latitude'], 'lon': r['longitude'],
+                'pulled_lat': r.get('icr_latitude', ''), 'pulled_lon': r.get('icr_longitude', ''),
+                **self._after_push(pushed.get(str(r['point_id']))),
+                **{k: str(r.get(k, '')) for k in ('admin1_code', 'admin1_name', 'admin2_code', 'admin2_name')},
+            })
+        return rows
+
+    @staticmethod
+    def _after_push(last) -> Dict:
+        """A record this tool wrote is expected to hold what was written, not
+        what was first pulled: anything else means someone changed it since."""
+        if not last:
+            return {}
+        return {'pulled_lat': '' if last['lat'] is None else last['lat'],
+                'pulled_lon': '' if last['lon'] is None else last['lon']}
+
+    def icr_boundaries(self) -> Dict[int, Dict]:
+        return {lvl: json.loads(self.icr_boundary_path(lvl).read_text(encoding='utf-8'))
+                for lvl in (1, 2) if self.icr_boundary_path(lvl).exists()}
+
+    def push_log(self) -> List[Dict]:
+        if not self.push_log_path.exists():
+            return []
+        return [json.loads(l) for l in self.push_log_path.read_text(encoding='utf-8').splitlines() if l.strip()]
+
+    def log_push(self, entry: Dict):
+        with self.push_log_path.open('a', encoding='utf-8') as fh:
+            fh.write(json.dumps(entry) + '\n')
+
+    def pushed(self) -> Dict[str, Dict]:
+        """Latest successful push or revert per Location id."""
+        out = {}
+        for e in self.push_log():
+            if e.get('status') == 'pushed':
+                out[e['id']] = e
+        return out
 
     # ---- undoable operations --------------------------------------------
     def apply_op(self, op: str, args: Dict) -> Dict:

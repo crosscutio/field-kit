@@ -16,7 +16,7 @@ from pathlib import Path
 from flask import Flask, jsonify, render_template, request, send_from_directory, session
 
 from match_bot import gazetteer as gz
-from match_bot import icr_fhir, icr_sdi
+from match_bot import icr_fhir, icr_sdi, icr_write
 from match_bot.core import links, suggest as sg
 from match_bot.gui.project import ROW_ID, Project
 
@@ -758,6 +758,106 @@ def create_app():
         cols = [c for c in p.ICR_TARGET_COLUMNS if c in sel.columns]
         return jsonify({'ok': True, 'matching': int(len(sel)),
                         'rows': sel[cols].head(limit).to_dict(orient='records')})
+
+    # ---- ICR write-back: geocoded points onto the registry's Locations ---
+    WRITTEN = 'Written. Preview again to change it.'
+
+    def push_counts(plan):
+        live = [c for c in plan if not c['blocked']]
+        return {'fill': sum(c['kind'] == 'fill' for c in live),
+                'overwrite': sum(c['kind'] == 'overwrite' for c in live),
+                'blocked': sum(bool(c['blocked']) and c['blocked'] != WRITTEN for c in plan),
+                'written': sum(c['blocked'] == WRITTEN for c in plan)}
+
+    def write_conn(p):
+        base, headers, _, _ = fhir_conn(p)
+        if not base:
+            raise icr_sdi.IcrError('Connect to the ICR FHIR server first (Set up → named places → ICR forms)')
+        return base, headers
+
+    @app.route('/api/icr/push/preview', methods=['POST'])
+    def api_icr_push_preview():
+        """What a push would change, checked against the server's records now."""
+        p = project()
+        rows = p.push_candidates()
+        if not rows:
+            return fail('Nothing to write yet: link or pin some registry records first')
+        try:
+            base, headers = write_conn(p)
+            icr_write.write_capability(base, headers)
+            live = icr_write.fetch_live(base, headers, [r['id'] for r in rows])
+            bounds = icr_write.Boundaries(p.icr_boundaries())
+        except NET as e:
+            return icr_error(e)
+        except ImportError as e:
+            return fail(str(e))
+        plan = icr_write.plan_changes(rows, live, bounds)
+        session_json(p, 'icr_push_plan.json', {
+            'base': base, 'plan': plan, 'live': {c['id']: live[c['id']] for c in plan if not c['blocked']}})
+        return jsonify({'ok': True, 'server': base, 'rows': plan, 'counts': push_counts(plan),
+                        'pushed': p.pushed()})
+
+    @app.route('/api/icr/push', methods=['POST'])
+    def api_icr_push():
+        """Write the ticked rows of the last preview, one transaction each."""
+        from datetime import datetime
+        p, ids = project(), set(body().get('ids') or [])
+        cache = session_json(p, 'icr_push_plan.json')
+        try:
+            base, headers = write_conn(p)
+        except NET as e:
+            return icr_error(e)
+        if not cache or cache.get('base') != base:
+            return fail('Preview the changes first')
+        todo = [c for c in cache['plan'] if c['id'] in ids and not c['blocked']]
+        if not todo:
+            return fail('Tick at least one record to write')
+        results = {}
+        for c in todo:
+            res = cache['live'][c['id']]
+            try:
+                out = icr_write.push_one(base, headers, c, res)
+            except icr_sdi.IcrError as e:
+                return fail(f'{e} {len(results)} written before this.')
+            except NET as e:
+                out = {'status': 'error', 'message': str(e)}
+            p.log_push({'time': datetime.now().isoformat(timespec='seconds'), 'action': 'push',
+                        'id': c['id'], 'name': c['name'], 'base': base, 'from_version': c['version'],
+                        'version': out.get('version', ''), 'lat': c['lat'], 'lon': c['lon'],
+                        'before': icr_write.snapshot(res), 'status': out['status'],
+                        'message': out.get('message', '')})
+            results[c['id']] = out
+            if out['status'] == 'pushed':
+                c['blocked'] = WRITTEN
+        session_json(p, 'icr_push_plan.json', cache)
+        n = sum(o['status'] == 'pushed' for o in results.values())
+        return jsonify({'ok': True, 'results': results, 'written': n, 'rows': cache['plan'],
+                        'counts': push_counts(cache['plan']), 'pushed': p.pushed()})
+
+    @app.route('/api/icr/revert', methods=['POST'])
+    def api_icr_revert():
+        """Put back the position the last push replaced on one Location."""
+        from datetime import datetime
+        p, loc_id = project(), body().get('id', '')
+        last = p.pushed().get(loc_id)
+        if not last or last['action'] != 'push':
+            return fail('Nothing pushed to revert for this record')
+        try:
+            base, headers = write_conn(p)
+            if last['base'] != base:
+                raise icr_sdi.IcrError(f"This record was written to {last['base']}, not {base}")
+            out = icr_write.revert_one(base, headers, last)
+        except NET as e:
+            return icr_error(e)
+        before = icr_write.position(last['before'])
+        p.log_push({'time': datetime.now().isoformat(timespec='seconds'), 'action': 'revert',
+                    'id': loc_id, 'name': last['name'], 'base': base, 'from_version': last['version'],
+                    'version': out.get('version', ''), 'lat': before[0] if before else None,
+                    'lon': before[1] if before else None, 'before': None, 'status': out['status'],
+                    'message': out.get('message', '')})
+        if out['status'] != 'pushed':
+            return fail(out['message'], 409 if out['status'] == 'conflict' else 502)
+        return jsonify({'ok': True, 'result': out, 'pushed': p.pushed()})
 
     return app
 

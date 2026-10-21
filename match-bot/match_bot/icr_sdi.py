@@ -70,6 +70,27 @@ def http_json(url, headers=None, timeout=60):
         raise IcrError(f'{url} did not return JSON') from e
 
 
+def http_send(method, url, body, headers=None, timeout=120):
+    """Send a FHIR JSON body; returns (status, parsed reply). A 409/412
+    conflict comes back as a status for the caller to report per record."""
+    data = json.dumps(body).encode('utf-8')
+    req = urllib.request.Request(url, data=data, method=method, headers={
+        'User-Agent': USER_AGENT, 'Accept': 'application/fhir+json',
+        'Content-Type': 'application/fhir+json', **(headers or {})})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode('utf-8')
+            return getattr(resp, 'status', 200), json.loads(raw) if raw.strip() else {}
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403):
+            raise IcrError(f'{url} refused the write ({e.code}). Check the sign-in can write.') from e
+        try:
+            reply = json.loads(e.read().decode('utf-8'))
+        except (ValueError, OSError):
+            reply = {}
+        return e.code, reply
+
+
 def _links(doc, rel):
     return [l['href'] for l in doc.get('links', []) if l.get('rel') == rel and l.get('href')]
 

@@ -56,6 +56,7 @@ flowchart LR
   GAZ[gazetteer.py<br/>GeoNames + Overpass + geoBoundaries]
   SDI[icr_sdi.py<br/>STAC catalog + GeoParquet via DuckDB]
   FHIR[icr_fhir.py<br/>Questionnaires + responses over FHIR]
+  WRITE[icr_write.py<br/>Location write-back over FHIR]
 
   JS -- fetch /api/* --> APP
   PROJ --> GEN
@@ -67,6 +68,8 @@ flowchart LR
   APP --> SDI
   APP --> FHIR
   FHIR --> SDI
+  APP --> WRITE
+  WRITE --> FHIR
 ```
 
 **Responsibilities**
@@ -90,6 +93,9 @@ flowchart LR
   (QuestionnaireResponse: `questionnaire` = form, `subject`, `basedOn` =
   campaign). linkIds differ per form, so the user maps name / lat / lon per
   form; the only pre-fill is a form's own SDC `templateExtractValue` template.
+- `icr_write.py` writes geocoded points back to the FHIR Locations the site
+  list came from (the SDI `id` is the Location id). See *Writing back to the
+  ICR* below.
 - `core/*` is the engine. `suggest.py`, `links.py` and `export.py` were
   extracted from the CLI so the GUI and the command line share one code path.
 
@@ -106,6 +112,8 @@ ref_tagged.csv            places + adm_<level> columns from the boundaries  ← 
 boundaries_<level>.geojson   user-uploaded polygons (geoBoundaries files live in gazetteer/data/)
 icr_admin_<n>.geojson     ICR admin units at admin_level n (boundaries_source = icr)
 icr_catalog.json, fhir_forms.json, fhir_scan.json   per-session registry caches
+icr_push_plan.json        last write-back preview: rows, and the Locations as read then
+icr_push.jsonl            every push and revert: id, versions, old position + cells, outcome
 form_state.json           column mapping, boundary choices, threshold, ui snapshot;
                           icr / fhir connection + query, including any sign-in secret
                           (never sent back to the browser; /api/download serves output/ only)
@@ -228,6 +236,37 @@ ICR sites that already carry a point still go through stages 2-4; the
 registry point travels as `icr_latitude`/`icr_longitude` beside Match Bot's
 `latitude`/`longitude` in review and in `geocoded.csv`.
 
+## Writing back to the ICR
+
+Review & export → **Push to ICR** (shown for an ICR site list) writes the
+found points onto the registry's Locations through the forms connection
+(`form.fhir`). The FHIR server is the master copy; the SDI shows a change after
+the next registry refresh.
+
+1. **Preview** (`/api/icr/push/preview`): pins, manual links and auto matches
+   for rows with a `point_id`. The server's current Locations are read
+   (`Location?_id=…`) and each row is a *fill* (no position yet) or an
+   *overwrite*. A row is blocked when the Location isn't on the server, has no
+   `versionId`, changed since it was pulled (or since this tool wrote it),
+   already sits at the point, carries an H3 cell, or the point falls outside
+   its ICR admin2 unit (admin1 when no admin2 unit is known). Fills start
+   ticked, overwrites unticked.
+2. **Push** (`/api/icr/push`): one transaction per Location: `PUT Location`
+   with `If-Match` on the version read at preview (a 412 is reported as a
+   conflict, nothing is overwritten) + `POST Provenance` (target = the new
+   version, activity `location-change-type#relocate`, agent = the tool,
+   entities = the old version as `revision` and the pooled form responses as
+   `source`). The Location gets a `meta.tag`
+   `https://crosscut.io/CodeSystem/match-bot|community-geocoder`; quadkey and
+   geohash `spatial-index` cells are recomputed and a quadkey 18 cell added.
+   `partOf` is never changed.
+3. **Revert** (`/api/icr/revert`): puts back the position and cells the push
+   replaced, `If-Match` on the version the push wrote, with its own
+   Provenance. Refused if the Location changed since.
+
+Remote writes are not in the undo journal: Revert is the only way back. The
+open decisions behind this design are in `ICR_WRITE_BACK.md`.
+
 ## Undo model
 
 Every mutating route appends `{time, text, inverse}` to `history.jsonl`.
@@ -254,6 +293,7 @@ files from the lookups, which already preserve every manual decision.
 | `/api/gazetteer/*` | build named places from GeoNames + OSM |
 | `POST /api/icr/catalog`, `/options`, `/import/boundaries`, `/import/sites`; `GET /api/icr/preview` | site list from an ICR SDI |
 | `POST /api/fhir/connect`, `/forms`, `/scan`, `/pull` | named places from ICR form responses |
+| `POST /api/icr/push/preview`, `/api/icr/push`, `/api/icr/revert` | write points back to ICR Locations |
 
 ## Testing
 
@@ -270,6 +310,9 @@ files from the lookups, which already preserve every manual decision.
   DuckDB, read through `file://` URLs) and run the import through matching
   and export. `test_icr_fhir.py` answers the client's real requests from a
   fake FHIR server (paging, `_include`, SDC templates, ODK geopoints).
+  `test_icr_write.py` holds versioned Locations in a fake server that answers
+  transactions and `If-Match` like HAPI: cells, every block rule, conflicts,
+  Provenance shape, revert, and the preview → push → revert API flow.
   `test_icr_live.py` (`-m network`) checks the public example SDI and server.
 - A Playwright script walks the real page with the CIV files and screenshots
   each stage for visual review.

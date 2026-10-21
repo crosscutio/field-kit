@@ -67,7 +67,9 @@ def test_import_match_and_export(client, catalog, tmp_path):
     ok(client.post('/api/lookups', json={}))
     ok(client.post('/api/run', json={'threshold': 85, 'restrict': True}))
 
-    rows = ok(client.get('/api/review'))['rows']
+    r = client.get('/api/review')
+    assert b'NaN' not in r.data          # rows without a registry point must still parse in a browser
+    rows = ok(r)['rows']
     kofar = next(r for r in rows if r['name'] == 'Kofar')
     assert kofar['lat'] and str(kofar['icr_lat']).startswith('1.0')
     out = pd.read_csv(io.BytesIO(client.get('/api/download/output/geocoded.csv').data), dtype=str)

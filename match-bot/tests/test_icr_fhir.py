@@ -186,6 +186,7 @@ def test_pull_reads_pools_and_skips(server):
     assert res['read'] == 5 and res['pooled'] == 1 and res['skipped'] == 1   # r2 pooled, r3 out of range
     assert names['Bogoro']['latitude'] == 1.24291 and names['Bogoro']['longitude'] == 30.761   # ODK geopoint
     assert names['Kofar Mata']['point_id'] == 'qr:r1' and names['Kofar Mata']['form'] == 'Registration'
+    assert names['Kofar Mata']['response_ids'] == 'r1 r2'    # both visits are evidence for a write-back
     assert names['Kofar Mata']['campaign'] == 'LF MDA, 2026 round — Takai LGA, Kano'
     only_done = icr_fhir.pull(BASE, {}, dict(sel, statuses=['completed']), mapping)
     assert 'Unguwar Rimi' not in {p['name'] for p in only_done['places']}

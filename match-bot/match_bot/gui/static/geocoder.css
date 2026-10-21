@@ -274,6 +274,16 @@ input[type=range] { width: 100%; accent-color: var(--ink); }
 .drawer .e .t { font-size: 10px; color: var(--grey-2); flex: none; }
 .drawer .e .x { font-size: 11px; color: var(--ink-2); }
 .drawer .e.undone .x { text-decoration: line-through; color: var(--grey-3); }
+.drawer .sheet.wide { width: min(1080px, 100%); }
+.push-sum { padding: 14px 20px; border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; align-items: center; gap: 16px; }
+.push .thd, .push .r { display: grid; grid-template-columns: 28px 1.3fr 1.2fr 64px 1fr 1fr 70px 1.4fr; gap: 10px; padding: 9px 20px; align-items: center; }
+.push .thd { border-bottom: 1px solid var(--ink); font-family: var(--mono); font-size: 10px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--grey-1); }
+.push .r { border-bottom: 1px solid var(--line-faint); font-size: 12px; }
+.push .r > div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.push .r.blocked { color: var(--grey-3); background: var(--bg-4); }
+.push .r .mono { font-size: 11px; }
+.push input { accent-color: var(--ink); width: 14px; height: 14px; margin: 0; }
+.push-ft { padding: 14px 20px; border-top: 1px solid var(--line); display: flex; justify-content: space-between; align-items: center; gap: 16px; }
 
 /* ---------- toast / busy ---------- */
 .toast { position: absolute; top: 14px; left: 50%; transform: translateX(-50%); background: var(--ink); color: #fff; font-family: var(--mono); font-size: 11px; padding: 8px 14px; z-index: 1300; max-width: 70%; }

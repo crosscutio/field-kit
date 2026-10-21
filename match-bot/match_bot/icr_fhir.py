@@ -244,7 +244,8 @@ def pull(base, headers, selection, mapping, form_titles=None):
 
     ``selection``: {'forms': [url], 'subjects': [key], 'campaigns': [ref],
     'statuses': [status] or []}; ``mapping``: {form url: {name, lat, lon}}.
-    Repeat visits (same normalised name, point rounded to 4 dp) are pooled.
+    Repeat visits (same normalised name, point rounded to 4 dp) are pooled;
+    ``response_ids`` lists every response behind a place, space-separated.
     """
     form_titles = form_titles or {}
     forms = [u for u in selection.get('forms', []) if u in mapping]
@@ -274,11 +275,14 @@ def pull(base, headers, selection, mapping, form_titles=None):
         key = (_norm(name), round(lat, 4), round(lon, 4))
         if key in seen:
             pooled += 1
+            seen[key]['response_ids'] += ' ' + r.get('id', '')
             continue
-        seen[key] = True
-        places.append({'point_id': 'qr:' + r.get('id', ''), 'name': name,
-                       'latitude': lat, 'longitude': lon, 'source': 'icr-forms',
-                       'form': form_titles.get(form, form.rsplit('/', 1)[-1]),
-                       'campaign': titles.get(based[0], '') if based else '',
-                       'authored': str(r.get('authored', ''))[:10]})
+        seen[key] = {'point_id': 'qr:' + r.get('id', ''), 'name': name,
+                     'latitude': lat, 'longitude': lon, 'source': 'icr-forms',
+                     'form': form_titles.get(form, form.rsplit('/', 1)[-1]),
+                     'campaign': titles.get(based[0], '') if based else '',
+                     'authored': str(r.get('authored', ''))[:10],
+                     # every response pooled into this place: the evidence for a write-back
+                     'response_ids': r.get('id', '')}
+        places.append(seen[key])
     return {'places': places, 'read': read, 'skipped': skipped, 'pooled': pooled}

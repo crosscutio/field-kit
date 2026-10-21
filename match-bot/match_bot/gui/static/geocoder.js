@@ -14,6 +14,7 @@
     hist: null, runLog: '',
     comm: { rows: [], all: false, sel: null, cands: [], candSel: 0, pin: null, query: '', places: [], open: new Set(), revealed: null },
     review: { rows: [], query: '', filter: 'all' },
+    push: { open: false, server: '', rows: [], counts: null, tick: new Set(), results: {}, pushed: {} },
     logOpen: false, log: [],
     gaz: { countries: [], iso3: '', admin1: [], sel: [], preview: null, log: [], open: false },
     src: null,                // site-list source picked on the empty screen: 'upload' | 'icr'
@@ -125,6 +126,7 @@
     pane.innerHTML = html;
     if (kept) SCROLL_KEEP.forEach((sel, i) => pane.querySelectorAll(sel).forEach((el, j) => { if (kept[i][j] != null) el.scrollTop = kept[i][j]; }));
     renderDrawer();
+    renderPush();
     if (corridor) { positionFlyout(); const dl = $('#pane .dock .panel-list'); if (dl) dl.addEventListener('scroll', positionFlyout); }
     if (corridor) { ensureMap(); setTimeout(() => { MAP.invalidateSize(); if (S.stage === 2) drawAdminMap(); else drawLinkMap(); }, 0); }
   }
@@ -752,7 +754,7 @@
     const counts = { all: R.rows.length, auto: R.rows.filter(r => r.by === 'auto').length, manual: R.rows.filter(r => r.by.startsWith('manual')).length };
     counts.none = counts.all - counts.auto - counts.manual;
     const has = R.rows.filter(r => r.lat !== '' && r.lat != null).length;
-    return `<div class="topbar"><input class="input" placeholder="Search all communities" value="${esc(R.query)}" data-input="reviewQuery" style="width:250px"><div class="right"><button class="btn sm" data-act="log">History</button><button class="btn sm primary" data-act="export">Export csv</button></div></div>
+    return `<div class="topbar"><input class="input" placeholder="Search all communities" value="${esc(R.query)}" data-input="reviewQuery" style="width:250px"><div class="right"><button class="btn sm" data-act="log">History</button>${form().target_source === 'icr' ? '<button class="btn sm outline" data-act="push-open">Push to ICR</button>' : ''}<button class="btn sm primary" data-act="export">Export csv</button></div></div>
       <div class="review-hd"><div><div class="h">${has} of ${R.rows.length} have coordinates</div><div class="note" style="font-size:12px;margin-top:8px">${counts.manual} set by hand · ${counts.none} still pending</div></div>
         <div class="filters">${['all', 'auto', 'manual', 'none'].map(k => `<span class="${R.filter === k ? 'on' : ''}" data-act="filter" data-k="${k}">${FILTER_LABELS[k]} ${counts[k]}</span>`).join('')}</div></div>
       ${(() => {
@@ -760,7 +762,7 @@
         const cols = icr ? 'style="grid-template-columns:1.2fr 1.1fr 1.1fr 1fr 1fr 60px 1fr"' : '';
         const pt = (a, b) => (a !== '' && a != null) ? esc(Number(a).toFixed(4) + ', ' + Number(b).toFixed(4)) : '—';
         return `<div class="table"><div class="hd" ${cols}><div>Community</div><div>Admin path</div><div>Linked location</div><div>Coordinates</div>${icr ? '<div>ICR point</div>' : ''}<div>Score</div><div>Set by</div></div>
-        <div class="rows">${rows.map(r => { const has = r.lat !== '' && r.lat != null; return `<div class="r ${has ? '' : 'pending'}" ${cols}><div>${esc(r.name)}</div><div class="sm">${esc(r.path)}</div><div class="sm" style="${has ? 'color:#111110' : ''}">${esc(r.loc || 'No location yet')}</div><div class="mono ${has ? '' : 'faint'}">${pt(r.lat, r.lon)}</div>${icr ? `<div class="mono muted">${pt(r.icr_lat, r.icr_lon)}</div>` : ''}<div class="mono" style="font-size:12px">${r.score !== '' && r.score != null ? fmt(r.score) : '—'}</div><div class="mono muted">${esc(cap(r.by))}</div></div>`; }).join('')}</div></div>`;
+        <div class="rows">${rows.map(r => { const has = r.lat !== '' && r.lat != null; return `<div class="r ${has ? '' : 'pending'}" ${cols}><div>${esc(r.name)}</div><div class="sm">${esc(r.path)}</div><div class="sm" style="${has ? 'color:#111110' : ''}">${esc(r.loc || 'No location yet')}</div><div class="mono ${has ? '' : 'faint'}">${pt(r.lat, r.lon)}</div>${icr ? `<div class="mono muted">${pt(r.icr_lat, r.icr_lon)}</div>` : ''}<div class="mono" style="font-size:12px">${r.score !== '' && r.score != null ? fmt(r.score) : '—'}</div><div class="mono muted">${esc(cap(r.by))}${r.pushed ? ' · ' + esc(r.pushed === 'reverted' ? 'reverted' : 'pushed ' + r.pushed) : ''}</div></div>`; }).join('')}</div></div>`;
       })()}`;
   }
 
@@ -769,6 +771,38 @@
     d.hidden = !S.logOpen;
     if (!S.logOpen) return;
     d.innerHTML = `<div class="sheet"><div class="hd"><span>History</span><button class="btn sm" data-act="log-close">Close</button></div><div class="list">${S.log.length ? S.log.map(e => `<div class="e ${e.undone ? 'undone' : ''}"><span class="t">${esc(e.time)}</span><span class="x">${esc(e.text)}</span></div>`).join('') : '<div class="cand-empty">Nothing yet</div>'}</div></div>`;
+  }
+
+  // Push to ICR: a per-row checklist of what would change on the registry
+  const SOURCE_LABELS = { pin: 'Pin', manual: 'By hand', auto: 'Auto' };
+  function renderPush() {
+    const P = S.push, d = $('#push');
+    d.hidden = !P.open;
+    if (!P.open) return;
+    const pt = (a, b) => (a !== '' && a != null) ? esc(Number(a).toFixed(5) + ', ' + Number(b).toFixed(5)) : '—';
+    const km = m => m == null ? '—' : m < 1000 ? m + ' m' : (m / 1000).toFixed(1) + ' km';
+    const status = c => {
+      const res = P.results[c.id];
+      if (res) return res.status === 'pushed' ? `<span>Written · v${esc(res.version)}</span>` : `<span style="color:var(--ink)">${esc(res.message)}</span>`;
+      if (c.blocked) return esc(c.blocked);
+      return c.kind === 'fill' ? 'Fills a missing point' : 'Replaces the ICR point';
+    };
+    const revert = c => { const last = P.pushed[c.id]; return last && last.action === 'push' ? `<span class="mono" style="cursor:pointer;text-decoration:underline" data-act="push-revert" data-id="${esc(c.id)}">Revert</span>` : ''; };
+    const n = P.rows.filter(c => P.tick.has(c.id)).length;
+    const cnt = P.counts || { fill: 0, overwrite: 0, blocked: 0 };
+    d.innerHTML = `<div class="sheet wide push"><div class="hd"><span>Push to ICR</span><button class="btn sm" data-act="push-close">Close</button></div>
+      <div class="push-sum"><div class="note">${plural(cnt.fill, 'fill', 'fills')} · ${plural(cnt.overwrite, 'overwrite', 'overwrites')} · ${cnt.blocked} blocked${cnt.written ? ` · ${cnt.written} written` : ''}<br>Server <span style="color:var(--ink)">${esc(P.server)}</span></div>
+        <div class="note" style="text-align:right">Each record is checked against its version on the server.<br>The SDI shows these after the next registry refresh.</div></div>
+      <div class="thd"><div></div><div>Community</div><div>Admin path</div><div>Source</div><div>ICR point now</div><div>New point</div><div>Moves</div><div>Status</div></div>
+      <div class="list">${P.rows.map(c => `<div class="r ${c.blocked && !P.results[c.id] ? 'blocked' : ''}"><div>${c.blocked ? '' : `<input type="checkbox" data-push-id="${esc(c.id)}" ${P.tick.has(c.id) ? 'checked' : ''}>`}</div><div title="${esc(c.reason)}">${esc(c.name)}</div><div class="muted">${esc(c.path)}</div><div class="mono">${esc(SOURCE_LABELS[c.source] || c.source)}</div><div class="mono">${pt(c.cur_lat, c.cur_lon)}</div><div class="mono">${pt(c.lat, c.lon)}</div><div class="mono">${km(c.moved_m)}</div><div>${status(c)} ${revert(c)}</div></div>`).join('') || '<div class="cand-empty">Nothing to write</div>'}</div>
+      <div class="push-ft"><div class="note">Fills start ticked. Overwrites start unticked: tick each one you want to replace.</div><button class="btn primary" data-act="push-go" ${n ? '' : 'disabled'}>Write ${plural(n, 'Location', 'Locations')} to the ICR</button></div></div>`;
+  }
+  async function pushPreview() {
+    const d = await api('/api/icr/push/preview', { json: {}, msg: 'Checking each record against the ICR' });
+    if (!d) return false;
+    Object.assign(S.push, { server: d.server, rows: d.rows, counts: d.counts, pushed: d.pushed, results: {},
+                            tick: new Set(d.rows.filter(c => !c.blocked && c.kind === 'fill').map(c => c.id)) });
+    return true;
   }
 
   // ---------- map ----------
@@ -1235,6 +1269,24 @@
     undo: async () => { const d = await api('/api/undo', { json: {} }); if (d) { toast('Undone: ' + d.undone); await refreshStage(); } },
     log: async () => { const d = await api('/api/history'); if (d) { S.log = d.entries; S.logOpen = true; renderDrawer(); } },
     'log-close': () => { S.logOpen = false; renderDrawer(); },
+    'push-open': async () => { if (await pushPreview()) { S.push.open = true; renderPush(); } },
+    'push-close': async () => { S.push.open = false; renderPush(); await refreshStage(); },
+    'push-go': async () => {
+      const P = S.push, ids = P.rows.filter(c => P.tick.has(c.id)).map(c => c.id);
+      if (!confirm(`Write ${plural(ids.length, 'Location', 'Locations')} to ${P.server}?`)) return;
+      const d = await api('/api/icr/push', { json: { ids }, msg: 'Writing to the ICR', sub: 'One transaction per Location' });
+      if (!d) return;
+      Object.assign(P, { rows: d.rows, counts: d.counts, pushed: d.pushed, results: d.results, tick: new Set() });
+      const bad = Object.values(d.results).length - d.written;
+      toast(`${plural(d.written, 'Location', 'Locations')} written${bad ? ` · ${bad} not written, see Status` : ''}`, 5000);
+      renderPush();
+    },
+    'push-revert': async el => {
+      const c = S.push.rows.find(x => x.id === el.dataset.id);
+      if (!c || !confirm(`Put back the ICR point ${c.name} had before the push?`)) return;
+      const d = await api('/api/icr/revert', { json: { id: c.id }, msg: 'Reverting on the ICR' });
+      if (d) { toast('Reverted ' + c.name); await pushPreview(); renderPush(); }
+    },
     reset: async () => { if (!confirm('Start a new project? Uploaded files, links and history for this session are deleted.')) return; const d = await api('/api/reset', { json: {} }); if (d) location.reload(); },  // a fresh page: no screen, cache or map layer keeps the old project
   };
   async function undoDecision(level, key) {
@@ -1284,7 +1336,10 @@
   });
   document.addEventListener('change', async e => {
     const t = e.target;
-    if (t.dataset.field) {
+    if (t.dataset.pushId) {
+      if (t.checked) S.push.tick.add(t.dataset.pushId); else S.push.tick.delete(t.dataset.pushId);
+      renderPush();
+    } else if (t.dataset.field) {
       let v = t.type === 'checkbox' ? t.checked : t.value;
       if (t.dataset.field === 'threshold') v = Number(v);
       await saveForm({ [t.dataset.field]: v });
