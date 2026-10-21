@@ -1,0 +1,38 @@
+**Community Geocoder → ICR write-back: decisions and assumptions for review**
+
+The Community Geocoder will write the coordinates it finds back to the ICR Locations it pulled. Please confirm or correct each point below.
+
+**Decisions**
+1. **Write path:** the tool writes directly to the ICR FHIR server. It fetches the current Location, sets its position and saves only if nobody has changed it since (If-Match). If the coordinates changed after the pull, it refuses. It doesn't use kiln.
+2. **What can be pushed:** dropped pins, manual links and auto matches. Existing coordinates can be replaced.
+3. **Audit:** each update adds a Provenance record (activity "relocate", match-bot as the agent, the source survey responses as evidence) and a match-bot source tag on the Location.
+4. **Server and sign-in:** writes reuse the FHIR server and credentials already used to pull survey responses.
+5. **Choosing what to push:** a per-row preview shows old → new, the source and the distance moved. Fills start ticked and overwrites start unticked. Nothing is written until the user confirms.
+6. **Boundary check:** a point outside its admin2 polygon (admin1 if there's no admin2) is blocked.
+7. **Spatial index:** each update adds or refreshes the quadkey level-18 cell.
+8. **Undo:** each push is logged, and Revert puts the previous position back if nobody has edited the Location since. The revert gets its own Provenance.
+
+**Assumptions**
+- A1: Editing Locations directly, with a Provenance on each change, is acceptable. The ICR's draft change-over-time proposal favours change-request Tasks instead.
+- A2: The SDI Location `id` is the same as the FHIR Location id on the server we write to.
+- A3: The forms credentials are allowed to write, and writes to the shared server are agreed with the ICR team first.
+- A4: The FHIR server is the source of truth. The SDI shows pushed coordinates only after the next refresh, which ICR runs by hand.
+- A5: ICR refreshes keep Locations without coordinates (kiln `--keep-without-geometry`). Today's `refresh.sh` doesn't pass that flag.
+- A6: The Provenance activity code is `relocate` from `location-change-type`. That code system is only proposed and isn't in the IG yet.
+- A7: The source tag uses a Crosscut code system: `https://crosscut.io/CodeSystem/match-bot|community-geocoder`.
+- A8: The Provenance agent is the tool, not a named person.
+- A9: The evidence is the survey responses behind the linked place. A dropped pin has no evidence beyond the push itself.
+- A10: `partOf` is never changed. A point that falls in a different admin unit is blocked, not reparented.
+- A11: The boundary check uses the ICR's own admin-unit polygons from the SDI.
+- A12: Locations with an H3 cell are blocked, because recomputing H3 would need a new dependency.
+- A13: Each Location is saved in its own transaction with its Provenance, so one conflict doesn't stop the others.
+- A14: Only the Location changes. The facility Organization, catchment polygons and population Groups are not updated.
+- A15: The per-row preview counts as the review for auto matches.
+
+**Questions**
+- Which FHIR server is the production target: the hosted gateway or the planned Google Healthcare API store?
+- Is direct editing acceptable for now, or is Task-based approval required from the start?
+- Will ICR define the change-type code system and the tag system, or should we use the values in A6 and A7?
+- Who runs the refresh after a push, and can it be scheduled or triggered?
+- Should auto matches need a minimum score before they can be pushed?
+- Should an overwrite only be offered when the point moves more than a set distance?
