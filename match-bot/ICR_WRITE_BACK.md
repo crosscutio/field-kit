@@ -28,11 +28,14 @@ The Community Geocoder will write the coordinates it finds back to the ICR Locat
 - A13: Each Location is saved in its own transaction with its Provenance, so one conflict doesn't stop the others.
 - A14: Only the Location changes. The facility Organization, catchment polygons and population Groups are not updated.
 - A15: The per-row preview counts as the review for auto matches.
+- A16: The ICR doesn't define Provenance yet: the IG has no Provenance profile or rules. We built the write-back's Provenance to conform to the FHIR R4 standard (https://hl7.org/fhir/R4/provenance.html) and to follow the rule proposed in `project/research/Georegistry-change-over-time-proposal.md` (§4.3, line 76): every accepted change produces a Provenance whose `target` is a versioned reference, with `agent`, a `location-change-type` activity, `reason`, and the evidence as `entity`. The proposal is a draft and nothing in the IG enforces it, so the ICR should be updated to adopt and enforce this rule.
+- A17: `hapi.healthcampaigns.org` drops version numbers from references when it saves them (HAPI's default). Our first live push sent `Location/<id>/_history/2` as the Provenance target and `/_history/1` as the previous version, and the server stored both as plain `Location/<id>`. The receipt can still be matched to its version by timestamp, because the Location and its Provenance are written in one transaction. Enforcing the versioned-reference rule needs a server setting (see Questions).
 
 **Questions**
 - Which FHIR server is the production target: the hosted gateway or the planned Google Healthcare API store?
 - Is direct editing acceptable for now, or is Task-based approval required from the start?
 - Will ICR define the change-type code system and the tag system, or should we use the values in A6 and A7?
 - What actually triggers the FHIR server to push changes to the SDI, who runs it, and can it be scheduled or triggered after a write-back? Right now match-bot pushes changes to the FHIR server, but they are not reflected in the SDI. The ICR repo has no scheduler or trigger; the SDI appears to change only when someone runs `tools/warehouse/refresh.sh --push` by hand.
+- Will the ICR adopt and enforce the proposed Provenance rule (A16)? If so, can the HAPI server keep versioned references for Provenance by adding `Provenance.target` and `Provenance.entity.what` to `dont_strip_versions_from_references_at_paths` in `tools/hapi/hapi.application.yaml` (A17)?
 - Should auto matches need a minimum score before they can be pushed?
 - Should an overwrite only be offered when the point moves more than a set distance?
