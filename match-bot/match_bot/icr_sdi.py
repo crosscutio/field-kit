@@ -18,7 +18,10 @@ misaligned with the columns.
 """
 
 import base64
+import ipaddress
 import json
+import os
+import socket
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -31,6 +34,53 @@ SITE_GEOMS = ('point', 'null')  # with a position / without one
 
 class IcrError(Exception):
     """User-presentable registry failure."""
+
+
+# ---- outbound guard (public deployments) ------------------------------------
+# A hosted match-bot fetches addresses its users type. With MATCH_BOT_PUBLIC=1
+# every fetch must go to a public http(s) host, so a user cannot reach the
+# server's own network: other containers, the cloud metadata service, files.
+PUBLIC_ENV = 'MATCH_BOT_PUBLIC'
+# Headers that only unlock internal services (cloud metadata) or re-route a request.
+FORBIDDEN_HEADERS = {'host', 'metadata-flavor', 'metadata', 'x-google-metadata-request'}
+
+
+def public_mode():
+    return os.environ.get(PUBLIC_ENV, '') == '1'
+
+
+def check_url(url):
+    """In a public deployment, refuse anything but http(s) to public addresses."""
+    if not public_mode():
+        return
+    u = urllib.parse.urlparse(url)
+    if u.scheme not in ('http', 'https') or not u.hostname:
+        raise IcrError(f'{url}: only http(s) addresses can be used here')
+    try:
+        infos = socket.getaddrinfo(u.hostname, u.port or (443 if u.scheme == 'https' else 80),
+                                   proto=socket.IPPROTO_TCP)
+    except (socket.gaierror, UnicodeError) as e:
+        raise IcrError(f'Could not find the server {u.hostname}') from e
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0].split('%')[0])
+        if getattr(ip, 'ipv4_mapped', None):
+            ip = ip.ipv4_mapped
+        if not ip.is_global:
+            raise IcrError(f'{u.hostname} is a private or internal address and cannot be used here')
+
+
+class _GuardedRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        check_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _open(req, timeout):
+    """urlopen, checking the address (and, in public mode, every redirect)."""
+    check_url(req.full_url)
+    if public_mode():
+        return urllib.request.build_opener(_GuardedRedirects).open(req, timeout=timeout)
+    return urllib.request.urlopen(req, timeout=timeout)
 
 
 def auth_headers(mode, secret):
@@ -52,6 +102,8 @@ def auth_headers(mode, secret):
     name, sep, value = secret.partition(':')
     if not sep or not name.strip():
         raise IcrError('Enter a custom header as one line, for example "X-Api-Key: value"')
+    if name.strip().lower() in FORBIDDEN_HEADERS:
+        raise IcrError(f'The {name.strip()} header cannot be used for sign-in')
     return {name.strip(): value.strip()}
 
 
@@ -60,7 +112,7 @@ def http_json(url, headers=None, timeout=60):
     req = urllib.request.Request(url, headers={'User-Agent': USER_AGENT,
                                                'Accept': 'application/json', **(headers or {})})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _open(req, timeout) as resp:
             return json.loads(resp.read().decode('utf-8'))
     except urllib.error.HTTPError as e:
         if e.code in (401, 403):
@@ -78,7 +130,7 @@ def http_send(method, url, body, headers=None, timeout=120):
         'User-Agent': USER_AGENT, 'Accept': 'application/fhir+json',
         'Content-Type': 'application/fhir+json', **(headers or {})})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _open(req, timeout) as resp:
             raw = resp.read().decode('utf-8')
             return getattr(resp, 'status', 200), json.loads(raw) if raw.strip() else {}
     except urllib.error.HTTPError as e:
@@ -203,7 +255,8 @@ def _sql_str(s):
 
 
 def _path(href):
-    """Local path for file:// URLs, else the URL."""
+    """Local path for file:// URLs, else the URL. Checked like any fetch."""
+    check_url(href)
     if href.startswith('file://'):
         return _sql_str(urllib.request.url2pathname(urllib.parse.urlparse(href).path))
     return _sql_str(href)

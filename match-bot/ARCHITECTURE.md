@@ -267,6 +267,22 @@ the next registry refresh.
 Remote writes are not in the undo journal: Revert is the only way back. The
 open decisions behind this design are in `ICR_WRITE_BACK.md`.
 
+## Running it for other people
+
+Set `MATCH_BOT_PUBLIC=1` on a hosted instance. Every address the app fetches for
+a user (catalog, parquet files, FHIR reads and writes, and each redirect urllib
+follows) must then be http(s) to a public IP: loopback, private, link-local and
+metadata addresses are refused (`icr_sdi.check_url`), so a user cannot reach the
+server's own network, its other containers or the cloud metadata service.
+DuckDB follows redirects itself, out of reach of that check; the sign-in
+headers that unlock metadata services (`Metadata-Flavor`, `Metadata`, `Host`)
+are refused in every mode, which closes the credential path. A desktop install
+leaves the variable unset and can still read `localhost` and `file://`.
+
+Admin level names become file names (`<label>_lookup.csv`,
+`boundaries_<label>.geojson`), so they are limited to letters, digits, spaces,
+`_` and `-` (`core.config.check_label`), in every mode.
+
 ## Undo model
 
 Every mutating route appends `{time, text, inverse}` to `history.jsonl`.

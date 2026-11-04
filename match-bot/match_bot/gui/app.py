@@ -18,6 +18,7 @@ from flask import Flask, jsonify, render_template, request, send_from_directory,
 from match_bot import gazetteer as gz
 from match_bot import icr_fhir, icr_sdi, icr_write
 from match_bot.core import links, suggest as sg
+from match_bot.core.config import check_label
 from match_bot.gui.project import ROW_ID, Project
 
 ADM_LEVELS = ['ADM1', 'ADM2', 'ADM3', 'ADM4']
@@ -81,6 +82,13 @@ def create_app():
             if 'country' in upd or 'boundaries_source' in upd:
                 upd['boundary_levels'] = {}
                 upd['ref_tagged'] = None
+            for key in ('target_hierarchy', 'ref_hierarchy'):
+                for h in upd.get(key) or []:
+                    if h.get('label'):
+                        try:
+                            check_label(h['label'])
+                        except ValueError as e:
+                            return fail(str(e))
             if 'target_hierarchy' in upd:
                 old = [h.get('label') for h in p.form().get('target_hierarchy', [])]
                 new_labels = [h.get('label') for h in upd['target_hierarchy']]
@@ -120,6 +128,8 @@ def create_app():
             label = request.form.get('label', '')
             if not label or ext not in ('.geojson', '.json'):
                 return fail('Boundary uploads need a level label and a .geojson file')
+            if label not in p.levels()[:-1]:
+                return fail(f'{label!r} is not one of this project\'s admin levels')
             try:
                 gj = json.load(f.stream)
                 feats = gj.get('features', [])

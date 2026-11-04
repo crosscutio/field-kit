@@ -5,9 +5,23 @@ Defines the YAML config schema: reference/target datasets with N-level hierarchy
 standardization rules, matching thresholds, and output paths.
 """
 
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+
+# Hierarchy labels become file names (<label>_lookup.csv, boundaries_<label>.geojson),
+# so they may hold letters, digits, spaces, "_" and "-" only: no "/", "\\" or "..".
+LABEL_RE = re.compile(r'^\w[\w \-]{0,39}$')
+
+
+def check_label(label: str) -> str:
+    """Return ``label`` if it is safe to use in a file name, else raise ValueError."""
+    if not isinstance(label, str) or not LABEL_RE.match(label) or label.strip() != label:
+        raise ValueError(f'Admin level names may use letters, digits, spaces, "_" and "-" '
+                         f'(up to 40 characters): {label!r} is not allowed')
+    return label
 
 
 @dataclass
@@ -122,6 +136,8 @@ class MatcherConfig:
         Raises:
             ValueError: If configuration is invalid.
         """
+        for label in self.reference.hierarchy_labels + self.target.hierarchy_labels:
+            check_label(label)
         # Check hierarchy labels match between reference and target
         ref_labels = self.reference.hierarchy_labels
         target_labels = self.target.hierarchy_labels
