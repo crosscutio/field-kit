@@ -48,6 +48,12 @@ The Community Geocoder will write the coordinates it finds back to the ICR Locat
 - Is direct editing acceptable for now, or is Task-based approval required from the start?
 - Will ICR define the change-type code system and the tag system, or should we use the values in A6 and A7?
 - What actually triggers the FHIR server to push changes to the SDI, who runs it, and can it be scheduled or triggered after a write-back? Right now match-bot pushes changes to the FHIR server, but they are not reflected in the SDI. The ICR repo has no scheduler or trigger; the SDI appears to change only when someone runs `tools/warehouse/refresh.sh --push` by hand.
+- The SDI refresh now drops every location without coordinates, which is what match-bot exists to geocode. The 29 Oct refresh removed Nigeria's 194 uncoordinated Kogi dummy facilities from the SDI, although all 194 are still on the FHIR server. Cause: the refresh now runs `fhir-pipes refresh` (`ohs-foundation/fhir-pipes-rs`, the program `tools/warehouse/refresh.sh` calls), which hard-codes `keep_without_geometry: false` in `src/warehouse/fhir.rs` (twice) and `src/warehouse/files.rs`, with no setting to change it. Proposed fix, in order:
+    1. A PR to `ohs-foundation/fhir-pipes-rs` adding a `keep_without_geometry` key to `fhir-pipes.toml` (default `false`, so other users are unaffected). Ready on a local branch (`refresh-keep-without-geometry`), tests passing, not yet sent.
+    2. A new fhir-pipes build installed wherever the refresh runs.
+    3. A one-line PR to `recodelabs/icr`: `keep_without_geometry = true` in `tools/warehouse/fhir-pipes.toml`. This must wait for step 2, because fhir-pipes rejects config keys it doesn't know.
+
+    Is Matt happy to take these, and should the fhir-pipes PR come from a fork?
 - Will the ICR adopt and enforce the proposed Provenance rule (A16)? If so, can the HAPI server keep versioned references for Provenance by adding `Provenance.target` and `Provenance.entity.what` to `dont_strip_versions_from_references_at_paths` in `tools/hapi/hapi.application.yaml` (A17)?
 - Should auto matches need a minimum score before they can be pushed?
 - Should an overwrite only be offered when the point moves more than a set distance?
