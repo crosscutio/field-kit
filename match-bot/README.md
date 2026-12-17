@@ -15,6 +15,8 @@ Match-Bot takes two datasets — a **reference** list of named places and a **ta
 3. **Fuzzy match (distance)** — names within a Levenshtein edit distance threshold (default: 1).
 4. **Fuzzy match (score)** — names where distance/length is below a score threshold (default: 0.25).
 
+With `validate_numbers` on (the default), both fuzzy steps reject names whose numbers differ, such as "Village 1" and "Village 2", or "Kanyang I" and "Kanyang II". Roman numerals are read only as the last word of a name.
+
 At each step, the Hungarian algorithm ensures globally optimal one-to-one assignments within each hierarchy group (e.g., within each province+district combination).
 
 ## Quick Start

@@ -326,6 +326,7 @@ class MatchingPipeline:
                 ref_pool, target_pool,
                 group_columns=group_cols if group_cols else None,
                 id_col='id', match_col='name', ref_id_col='id',
+                validate_numbers=mcfg.validate_numbers,
             )
 
             if not fuzzy.empty and 'levenshtein_distance' in fuzzy.columns:
@@ -357,11 +358,14 @@ class MatchingPipeline:
                 ref_pool, target_pool,
                 group_columns=group_cols if group_cols else None,
                 id_col='id', match_col='name', ref_id_col='id',
+                validate_numbers=mcfg.validate_numbers,
             )
 
             if not fuzzy.empty and 'levenshtein_distance' in fuzzy.columns:
                 fuzzy['lev_score'] = fuzzy['levenshtein_distance'] / fuzzy['name'].str.len()
                 new_matches = fuzzy[fuzzy['lev_score'] < score_threshold].copy()
+                if mcfg.validate_numbers and len(new_matches) > 0:
+                    new_matches = validate_number_match(new_matches, source_col='name')
 
                 if len(new_matches) > 0:
                     fuzzy_rows = self._collect_fuzzy_matches(
