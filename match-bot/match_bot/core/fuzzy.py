@@ -6,7 +6,8 @@ algorithm for optimal one-to-one assignment. Supports N-level hierarchy
 grouping via `group_columns`.
 """
 
-from typing import List, Optional
+import re
+from typing import List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -89,20 +90,42 @@ def compute_levenshtein_score(df: pd.DataFrame, distance_col: str = 'levenshtein
     return df[distance_col] / df[text_col].str.len()
 
 
+# Roman numerals I to XXXIX, as a whole word.
+_ROMAN = re.compile(r'(?=[ivx])(x{0,3})(ix|iv|v?i{0,3})', re.IGNORECASE)
+_ROMAN_VALUES = {'i': 1, 'v': 5, 'x': 10}
+
+
+def _roman_to_int(word: str) -> int:
+    total = 0
+    values = [_ROMAN_VALUES[c] for c in word.lower()]
+    for value, following in zip(values, values[1:] + [0]):
+        total += -value if value < following else value
+    return total
+
+
+def name_numbers(name) -> Tuple[int, ...]:
+    """The numbers in a place name, in order.
+
+    Digits count wherever they are. A Roman numeral counts only as the last
+    word of a longer name ("Kanyang II"), so that a word or an initial
+    elsewhere in the name is not read as a number.
+    """
+    if name is None or (not isinstance(name, str) and pd.isna(name)):
+        return ()
+    words = re.findall(r'\d+|[^\W\d_]+', str(name))
+    numbers = [int(w) for w in words if w.isdigit()]
+    if len(words) > 1 and _ROMAN.fullmatch(words[-1]):
+        numbers.append(_roman_to_int(words[-1]))
+    return tuple(numbers)
+
+
 def validate_number_match(df: pd.DataFrame,
                           source_col: str = 'name',
                           match_col: str = 'closest_levenshtein_match') -> pd.DataFrame:
-    """Filter matches to ensure numeric portions of names match."""
-    result = df.copy()
-    result['_source_numbers'] = (
-        result[source_col].str.extract(r'(\d+)', expand=False).fillna('_NO_NUMBER_')
-    )
-    result['_match_numbers'] = (
-        result[match_col].str.extract(r'(\d+)', expand=False).fillna('_NO_NUMBER_')
-    )
-    result = result[result['_source_numbers'] == result['_match_numbers']]
-    result = result.drop(columns=['_source_numbers', '_match_numbers'])
-    return result
+    """Filter matches to ensure the numbers in both names are the same."""
+    same = [name_numbers(a) == name_numbers(b)
+            for a, b in zip(df[source_col], df[match_col])]
+    return df[same].copy()
 
 
 def fuzzy_match_1_to_1(
@@ -112,6 +135,7 @@ def fuzzy_match_1_to_1(
     id_col: str = 'id',
     match_col: str = 'name',
     ref_id_col: str = 'ref_id',
+    validate_numbers: bool = False,
 ) -> pd.DataFrame:
     """
     Perform one-to-one fuzzy matching using the Hungarian algorithm.
@@ -128,6 +152,10 @@ def fuzzy_match_1_to_1(
         id_col: Column name for the identifier in dataset_to_match.
         match_col: Column name for the text to match.
         ref_id_col: Column name for the reference identifier.
+        validate_numbers: If True, names with different numbers are paired by
+            Levenshtein distance only when nothing else is left, so they do not
+            take the place of a correct match. Drop those pairs afterwards with
+            validate_number_match.
 
     Returns:
         DataFrame with columns: id, *group_columns, name,
@@ -203,6 +231,15 @@ def fuzzy_match_1_to_1(
 
         # --- Levenshtein cost matrix ---
         lev_costs = [[levenshtein(s, r) for r in ref_names] for s in sites]
+        if validate_numbers:
+            site_numbers = [name_numbers(s) for s in sites]
+            ref_numbers = [name_numbers(r) for r in ref_names]
+            # More than any set of real distances in the group can add up to.
+            penalty = k * (max(max(row) for row in lev_costs) + 1)
+            lev_costs = [
+                [cost + (penalty if sn != rn else 0) for cost, rn in zip(row, ref_numbers)]
+                for row, sn in zip(lev_costs, site_numbers)
+            ]
         pad_lev = (max(max(row) for row in lev_costs) + 1) if lev_costs else 1
         cost_lev = np.full((k, k), pad_lev, dtype=int)
         cost_lev[:n, :m] = lev_costs
